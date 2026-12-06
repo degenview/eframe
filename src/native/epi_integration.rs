@@ -438,17 +438,27 @@ impl EpiIntegration {
         self.frame.info.cpu_usage = Some(seconds);
     }
 
-    pub fn post_rendering(&mut self, window: &winit::window::Window) {
+    /// Call after a viewport's frame was painted. `show` is whether this is the frame after which
+    /// the window is shown (see `Viewport::reveal_after_paint`).
+    ///
+    /// The first frame of the app also restores the window's saved state around the show.
+    pub fn post_rendering(&mut self, window: &winit::window::Window, show: bool) {
         profiling::function_scope!();
-        if core::mem::take(&mut self.is_first_frame) {
-            if let Some(window_settings) = &self.restored_window_settings {
-                window_settings.before_first_show(window);
-            }
-            // We keep hidden until we've painted something. See https://github.com/emilk/egui/pull/2279
-            window.set_visible(true);
-            if let Some(window_settings) = &self.restored_window_settings {
-                window_settings.after_first_show(window);
-            }
+        let first_frame = core::mem::take(&mut self.is_first_frame);
+        if !show {
+            return;
+        }
+        let window_settings = self
+            .restored_window_settings
+            .as_ref()
+            .filter(|_| first_frame);
+        if let Some(window_settings) = window_settings {
+            window_settings.before_first_show(window);
+        }
+        // We keep hidden until we've painted something. See https://github.com/emilk/egui/pull/2279
+        window.set_visible(true);
+        if let Some(window_settings) = window_settings {
+            window_settings.after_first_show(window);
         }
     }
 

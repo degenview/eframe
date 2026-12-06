@@ -7,7 +7,7 @@
 edition = "2024"
 rust-version = "1.95"
 name = "degenview-eframe"
-version = "0.37.0"
+version = "0.37.1"
 authors = ["Emil Ernerfeldt <emil.ernerfeldt@gmail.com>"]
 build = false
 include = [
@@ -23,7 +23,7 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "eframe 0.37.0 (the egui framework) plus a Wayland fix: a viewport the app hid is no longer presented. Maintained for DegenView."
+description = "eframe 0.37.0 (the egui framework) plus two window fixes: a viewport the app hid is not presented on Wayland, and every viewport is shown after its first painted frame. Maintained for DegenView."
 homepage = "https://github.com/degenview/eframe"
 readme = "README.md"
 keywords = [

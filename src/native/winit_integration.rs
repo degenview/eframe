@@ -29,6 +29,18 @@ pub fn sleep_if_invisible_or_minimized(window: Option<&Window>) {
     }
 }
 
+/// Is a window built from `builder` held hidden until its first frame is painted?
+///
+/// Not when the app asked for it hidden, and not when it asks for maximized, fullscreen or a
+/// monitor: X11 window managers ignore those for a hidden window, and macOS enters fullscreen
+/// through a path of its own, so such a window keeps being created as the app described it.
+pub fn is_held_until_painted(builder: &egui::ViewportBuilder) -> bool {
+    builder.visible != Some(false)
+        && builder.maximized != Some(true)
+        && builder.fullscreen != Some(true)
+        && builder.monitor.is_none()
+}
+
 /// What [`WinitApp::run_ui_and_paint`] runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PassMode {
@@ -213,5 +225,34 @@ pub(crate) fn on_accesskit_window_event(
             // so there's no need to repaint.
             EventResult::Wait
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plain_window_is_held_until_painted() {
+        assert!(is_held_until_painted(&egui::ViewportBuilder::default()));
+        assert!(is_held_until_painted(
+            &egui::ViewportBuilder::default().with_visible(true)
+        ));
+    }
+
+    #[test]
+    fn a_window_the_app_hid_stays_hidden() {
+        assert!(!is_held_until_painted(
+            &egui::ViewportBuilder::default().with_visible(false)
+        ));
+    }
+
+    #[test]
+    fn windows_that_ask_for_a_state_the_os_ignores_when_hidden_are_not_held() {
+        let builder = egui::ViewportBuilder::default;
+        assert!(!is_held_until_painted(&builder().with_maximized(true)));
+        assert!(!is_held_until_painted(&builder().with_fullscreen(true)));
+        assert!(!is_held_until_painted(&builder().with_monitor(0)));
+        assert!(is_held_until_painted(&builder().with_maximized(false)));
     }
 }

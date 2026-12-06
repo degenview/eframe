@@ -112,6 +112,14 @@ pub struct Viewport {
     /// so there it reports `visible() == None` (shown) whatever the app asked for.
     hidden: bool,
 
+    /// The window was created hidden, to be shown once its first frame is painted.
+    ///
+    /// A window the OS shows before it has a frame is painted white (or in its class colour) until
+    /// the first present, which is a flash. So every window is built hidden and shown by the pass
+    /// that follows the first frame it painted. An app that sends [`egui::ViewportCommand::Visible`]
+    /// takes the decision over, and this is cleared.
+    reveal_after_paint: bool,
+
     /// Any not yet applied deltas for this viewport.
     pending_delta: TexturesDelta,
 
@@ -366,6 +374,7 @@ impl<'app> WgpuWinitApp<'app> {
                 info: viewport_info,
                 actions_requested: Default::default(),
                 hidden: self.native_options.viewport.visible == Some(false),
+                reveal_after_paint: self.native_options.viewport.visible != Some(false),
                 viewport_ui_cb: None,
                 window: Some(window),
                 egui_winit: Some(egui_winit),
@@ -825,6 +834,7 @@ impl WgpuWinitRunning<'_> {
         let Viewport {
             window: Some(window),
             egui_winit: Some(egui_winit),
+            reveal_after_paint,
             ..
         } = viewport
         else {
@@ -832,6 +842,15 @@ impl WgpuWinitRunning<'_> {
         };
 
         egui_winit.handle_platform_output_with_event_loop(window, event_loop, platform_output);
+
+        // An app that says whether the window shows, in this very pass, is not overruled: its
+        // command is processed below, once the frame is painted.
+        let app_sets_visibility = viewport_output.get(&viewport_id).is_some_and(|output| {
+            output
+                .commands
+                .iter()
+                .any(|command| matches!(command, egui::ViewportCommand::Visible(_)))
+        });
 
         let vsync_secs = if paint {
             let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
@@ -886,7 +905,8 @@ impl WgpuWinitRunning<'_> {
                 }
             }
 
-            integration.post_rendering(window);
+            let reveal = core::mem::take(reveal_after_paint) && !app_sets_visibility;
+            integration.post_rendering(window, reveal);
 
             vsync_secs
         } else {
@@ -1118,6 +1138,8 @@ impl Viewport {
             for command in &commands {
                 if let egui::ViewportCommand::Visible(visible) = command {
                     self.hidden = !visible;
+                    // The app decides when the window shows.
+                    self.reveal_after_paint = false;
                 }
             }
             egui_winit::process_viewport_commands(
@@ -1147,7 +1169,18 @@ impl Viewport {
 
         let viewport_id = self.ids.this;
 
-        match egui_winit::create_window(egui_ctx, event_loop, &self.builder) {
+        // Only the window is built hidden: `self.builder` stays as the app gave it, so a later
+        // builder that says the same is not a request to show it.
+        let created = if self.reveal_after_paint {
+            egui_winit::create_window(
+                egui_ctx,
+                event_loop,
+                &self.builder.clone().with_visible(false),
+            )
+        } else {
+            egui_winit::create_window(egui_ctx, event_loop, &self.builder)
+        };
+        match created {
             Ok(window) => {
                 windows_id.insert(window.id(), viewport_id);
 
@@ -1446,6 +1479,7 @@ fn initialize_or_update_viewport<'a>(
                 ids,
                 class,
                 hidden: builder.visible == Some(false),
+                reveal_after_paint: winit_integration::is_held_until_painted(&builder),
                 builder,
                 deferred_commands: vec![],
                 info: Default::default(),
