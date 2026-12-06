@@ -31,14 +31,15 @@ pub fn sleep_if_invisible_or_minimized(window: Option<&Window>) {
 
 /// Is a window built from `builder` held hidden until its first frame is painted?
 ///
-/// Not when the app asked for it hidden, and not when it asks for maximized, fullscreen or a
-/// monitor: X11 window managers ignore those for a hidden window, and macOS enters fullscreen
-/// through a path of its own, so such a window keeps being created as the app described it.
+/// Not when the app asked for it hidden, and not when it asks for fullscreen or a monitor: macOS
+/// enters fullscreen through a path of its own, and a window asked for a monitor is placed by the
+/// OS when it is shown, so such a window keeps being created as the app described it.
+///
+/// A maximized window is held: it is created hidden and maximized, so its first frame is painted at
+/// the size it will be shown at. Where a window manager ignores the state of a hidden window (X11
+/// ones may), it is shown at its normal size and the app can still maximize it, as before.
 pub fn is_held_until_painted(builder: &egui::ViewportBuilder) -> bool {
-    builder.visible != Some(false)
-        && builder.maximized != Some(true)
-        && builder.fullscreen != Some(true)
-        && builder.monitor.is_none()
+    builder.visible != Some(false) && builder.fullscreen != Some(true) && builder.monitor.is_none()
 }
 
 /// What [`WinitApp::run_ui_and_paint`] runs.
@@ -248,11 +249,11 @@ mod tests {
     }
 
     #[test]
-    fn windows_that_ask_for_a_state_the_os_ignores_when_hidden_are_not_held() {
+    fn windows_that_ask_for_fullscreen_or_a_monitor_are_not_held() {
         let builder = egui::ViewportBuilder::default;
-        assert!(!is_held_until_painted(&builder().with_maximized(true)));
         assert!(!is_held_until_painted(&builder().with_fullscreen(true)));
         assert!(!is_held_until_painted(&builder().with_monitor(0)));
+        assert!(is_held_until_painted(&builder().with_maximized(true)));
         assert!(is_held_until_painted(&builder().with_maximized(false)));
     }
 }

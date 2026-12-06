@@ -45,8 +45,9 @@ Here each viewport has `reveal_after_paint`. Its window is created hidden and sh
 first frame it painted, so the first thing anyone sees is that frame. A viewport the app built
 hidden is never shown. A `ViewportCommand::Visible` from the app takes the decision over, even one
 sent in the pass being painted, so the reveal never undoes an app's `Visible(false)`. A window that
-asks for maximized, fullscreen or a monitor is created as described: X11 window managers ignore
-those for a hidden window, and macOS enters fullscreen on its own path (`is_held_until_painted`).
+asks for fullscreen or a monitor is created as described: macOS enters fullscreen on its own path
+and the OS places a window asked for a monitor when it is shown. A maximized window is held like any
+other, so its first frame is painted at the maximized size (`is_held_until_painted`).
 The change is in `src/native/` (both renderers) and in `EpiIntegration::post_rendering`, which takes
 `show` and restores the saved window state around the first show only when it shows.
 
