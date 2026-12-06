@@ -1,7 +1,7 @@
 # degenview-eframe
 
 > **This is a fork.** It is [`eframe`](https://github.com/emilk/egui/tree/main/crates/eframe) 0.37.0
-> from the [egui](https://github.com/emilk/egui) project (Emil Ernerfeldt and contributors) with two
+> from the [egui](https://github.com/emilk/egui) project (Emil Ernerfeldt and contributors) with three
 > small window fixes, published for [DegenView](https://github.com/degenview/degenview). It is not
 > affiliated with or endorsed by the egui project. If you do not need the fixes, use
 > [`eframe`](https://crates.io/crates/eframe).
@@ -50,6 +50,21 @@ those for a hidden window, and macOS enters fullscreen on its own path (`is_held
 The change is in `src/native/` (both renderers) and in `EpiIntegration::post_rendering`, which takes
 `show` and restores the saved window state around the first show only when it shows.
 
+### 3. A viewport the app hid is not presented on any platform
+
+Fix 1 limited the skip to Wayland. It now holds everywhere: a viewport the app hid (`Viewport::hidden`)
+still runs its ui pass but is not tessellated, painted or presented, on Windows and macOS too.
+
+DegenView keeps a hidden 1×1 root viewport that drives its real windows. Upstream presented that
+root on every heartbeat. On Windows the present of a window nobody sees queues behind the
+mouse-driven frames of the visible windows on the shared device, so the cursor felt stuck while CPU
+and GPU stayed quiet
+([degenview/degenview#733](https://github.com/degenview/degenview/pull/733)). A window held until
+its first paint (fix 2) is not `hidden`, so it still paints and is shown. Texture deltas of a
+skipped viewport wait for the next painted one, as for a minimized window. The change is the `paint`
+rule in `src/native/wgpu_integration.rs` and `src/native/glow_integration.rs`; the `is_wayland`
+helpers that only it used are gone.
+
 ## Base
 
 | | |
@@ -57,7 +72,7 @@ The change is in `src/native/` (both renderers) and in `EpiIntegration::post_ren
 | Upstream | `eframe` 0.37.0, `crates/eframe` of <https://github.com/emilk/egui> (commit `3c6eb8261c3293ad9c7ea1ed58487e038860ebef`, from the crate's `.cargo_vcs_info.json`) |
 | Imported from | <https://static.crates.io/crates/eframe/eframe-0.37.0.crate> |
 | sha256 of that file | `9c5642501a65ca657d05f00c643a5c14ff2346cb3818032bfe23d58e1f8e5f84` |
-| Version here | `0.37.x`: the eframe release it is based on, and a patch number for our changes (`0.37.1` is the second fix) |
+| Version here | `0.37.x`: the eframe release it is based on, and a patch number for our changes (`0.37.2` is the third fix) |
 
 Each upstream release is imported in a commit of its own, unmodified (`src/`, `data/`, `Cargo.toml`);
 `git diff` from that commit shows every change. Besides the source fix, the package metadata in `Cargo.toml` is ours (name,
@@ -72,7 +87,7 @@ The library is still called `eframe`, so `use eframe::...` keeps working:
 
 ```toml
 [dependencies]
-eframe = { package = "degenview-eframe", version = "=0.37.1", features = ["persistence"] }
+eframe = { package = "degenview-eframe", version = "=0.37.2", features = ["persistence"] }
 ```
 
 Features are those of eframe 0.37.0. Pin the version exactly: this crate follows DegenView's needs,
