@@ -36,7 +36,9 @@ use log::warn;
 
 use super::{
     epi_integration, event_loop_context,
-    winit_integration::{EventResult, PassMode, UserEvent, WinitApp, create_egui_context},
+    winit_integration::{
+        EventResult, PassMode, UserEvent, WinitApp, create_egui_context, is_held_until_painted,
+    },
 };
 use crate::epaint::textures::TexturesDelta;
 use crate::{
@@ -146,6 +148,14 @@ struct Viewport {
     /// so there it reports `visible() == None` (shown) whatever the app asked for.
     hidden: bool,
 
+    /// The window was created hidden, to be shown once its first frame is painted.
+    ///
+    /// A window the OS shows before it has a frame is painted white (or in its class colour) until
+    /// the first present, which is a flash. So every window is built hidden and shown by the pass
+    /// that follows the first frame it painted. An app that sends [`egui::ViewportCommand::Visible`]
+    /// takes the decision over, and this is cleared.
+    reveal_after_paint: bool,
+
     /// Any not yet applied deltas for this viewport.
     pending_delta: TexturesDelta,
 
@@ -183,6 +193,8 @@ impl Viewport {
             for command in &commands {
                 if let egui::ViewportCommand::Visible(visible) = command {
                     self.hidden = !visible;
+                    // The app decides when the window shows.
+                    self.reveal_after_paint = false;
                 }
             }
             egui_winit::process_viewport_commands(
@@ -877,6 +889,15 @@ impl GlowWinitRunning<'_> {
 
         egui_winit.handle_platform_output_with_event_loop(&window, event_loop, platform_output);
 
+        // An app that says whether the window shows, in this very pass, is not overruled: its
+        // command is processed below, once the frame is painted.
+        let app_sets_visibility = viewport_output.get(&viewport_id).is_some_and(|output| {
+            output
+                .commands
+                .iter()
+                .any(|command| matches!(command, egui::ViewportCommand::Visible(_)))
+        });
+
         if paint {
             let clipped_primitives = integration.egui_ctx.tessellate(shapes, pixels_per_point);
 
@@ -948,7 +969,9 @@ impl GlowWinitRunning<'_> {
                     }
                 }
 
-                integration.post_rendering(&window);
+                let reveal =
+                    core::mem::take(&mut viewport.reveal_after_paint) && !app_sets_visibility;
+                integration.post_rendering(&window, reveal);
             }
 
             {
@@ -1338,6 +1361,7 @@ impl GlutinWindowContext {
                 info: viewport_info,
                 actions_requested: Default::default(),
                 hidden: native_options.viewport.visible == Some(false),
+                reveal_after_paint: native_options.viewport.visible != Some(false),
                 pending_delta: Default::default(),
                 viewport_ui_cb: None,
                 gl_surface: None,
@@ -1404,12 +1428,17 @@ impl GlutinWindowContext {
             window
         } else {
             log::debug!("Creating a window for viewport {viewport_id:?}");
-            let (window, viewport_info) = create_window_for_viewport(
-                &self.egui_ctx,
-                &self.gl_config,
-                &viewport.builder,
-                event_loop,
-            )?;
+            // Only the window is built hidden: `viewport.builder` stays as the app gave it, so a
+            // later builder that says the same is not a request to show it.
+            let hidden_builder;
+            let builder = if viewport.reveal_after_paint {
+                hidden_builder = viewport.builder.clone().with_visible(false);
+                &hidden_builder
+            } else {
+                &viewport.builder
+            };
+            let (window, viewport_info) =
+                create_window_for_viewport(&self.egui_ctx, &self.gl_config, builder, event_loop)?;
             viewport.info = viewport_info;
             viewport.window.insert(window)
         };
@@ -1660,6 +1689,7 @@ fn initialize_or_update_viewport<'a>(
                 ids,
                 class,
                 hidden: builder.visible == Some(false),
+                reveal_after_paint: is_held_until_painted(&builder),
                 builder,
                 deferred_commands: vec![],
                 info: Default::default(),
