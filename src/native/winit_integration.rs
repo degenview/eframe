@@ -29,6 +29,24 @@ pub fn sleep_if_invisible_or_minimized(window: Option<&Window>) {
     }
 }
 
+/// [`egui_winit::update_viewport_info`] for a window that is already open.
+///
+/// On macOS that does not ask whether the window is maximized (emilk/egui#3494), so a zoom or
+/// unzoom made through the system was never seen. winit has to change the style of a window that
+/// is borderless or of a fixed size to ask it, which can deadlock; one that is titled and resizable
+/// is asked without touching it, so such a window is asked here.
+pub fn refresh_viewport_info(
+    info: &mut egui::ViewportInfo,
+    egui_ctx: &egui::Context,
+    window: &Window,
+) {
+    egui_winit::update_viewport_info(info, egui_ctx, window, false);
+    #[cfg(target_os = "macos")]
+    if window.is_decorated() && window.is_resizable() {
+        info.maximized = Some(window.is_maximized());
+    }
+}
+
 /// Is a window built from `builder` held hidden until its first frame is painted?
 ///
 /// Not when the app asked for it hidden, and not when it asks for fullscreen or a monitor: macOS

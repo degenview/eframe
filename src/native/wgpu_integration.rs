@@ -696,7 +696,11 @@ impl WgpuWinitRunning<'_> {
             let Some(window) = window else {
                 return Ok(EventResult::Wait);
             };
-            egui_winit::update_viewport_info(info, &integration.egui_ctx, window, false);
+            crate::native::winit_integration::refresh_viewport_info(
+                info,
+                &integration.egui_ctx,
+                window,
+            );
 
             // A hidden window is not painted, since nothing would be shown — unless someone
             // wants the pixels anyway, e.g. to screenshot an app that is in the background:
@@ -1304,7 +1308,11 @@ fn render_immediate_viewport(
         let (Some(window), Some(egui_winit)) = (&viewport.window, &mut viewport.egui_winit) else {
             return;
         };
-        egui_winit::update_viewport_info(&mut viewport.info, egui_ctx, window, false);
+        crate::native::winit_integration::refresh_viewport_info(
+            &mut viewport.info,
+            egui_ctx,
+            window,
+        );
 
         let mut input = egui_winit.take_egui_input(window);
         input.viewports = viewports
