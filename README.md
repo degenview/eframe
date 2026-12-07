@@ -48,6 +48,10 @@ sent in the pass being painted, so the reveal never undoes an app's `Visible(fal
 asks for fullscreen or a monitor is created as described: macOS enters fullscreen on its own path
 and the OS places a window asked for a monitor when it is shown. A maximized window is held like any
 other, so its first frame is painted at the maximized size (`is_held_until_painted`).
+
+On macOS a titled, resizable window is asked every frame whether it is maximized, which upstream
+asks only when the window is made: a zoom or unzoom through the system is seen
+(`refresh_viewport_info`).
 The change is in `src/native/` (both renderers) and in `EpiIntegration::post_rendering`, which takes
 `show` and restores the saved window state around the first show only when it shows.
 
