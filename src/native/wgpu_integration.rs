@@ -149,6 +149,11 @@ impl Drop for Viewport {
 /// Every real one is a non-null address, so the dummy (0) cannot collide.
 const WINDOWLESS_ROOT: WindowId = WindowId::dummy();
 
+/// Not on Android, where winit's window ids are all equal to the dummy.
+fn is_windowless_id(id: WindowId) -> bool {
+    !cfg!(target_os = "android") && id == WINDOWLESS_ROOT
+}
+
 /// Takes away the window of a root viewport the app built hidden, on Wayland.
 ///
 /// Wayland cannot hide a toplevel, and a compositor lists it from the moment it exists, with or
@@ -179,7 +184,7 @@ fn drop_root_window(integration: &mut EpiIntegration, shared: &mut SharedState) 
 }
 
 fn is_windowless(viewport_from_window: &HashMap<WindowId, ViewportId>, id: ViewportId) -> bool {
-    viewport_from_window.get(&WINDOWLESS_ROOT) == Some(&id)
+    !cfg!(target_os = "android") && viewport_from_window.get(&WINDOWLESS_ROOT) == Some(&id)
 }
 
 /// What is left of [`egui::ViewportCommand`]s without a window: closing, which is how the app
@@ -500,11 +505,21 @@ impl WinitApp for WgpuWinitApp<'_> {
     }
 
     fn is_windowless(&self, window_id: WindowId) -> bool {
-        window_id == WINDOWLESS_ROOT
+        is_windowless_id(window_id)
             && self.running.as_ref().is_some_and(|running| {
                 let shared = running.shared.borrow();
                 is_windowless(&shared.viewport_from_window, ViewportId::ROOT)
             })
+    }
+
+    fn has_window(&self) -> bool {
+        self.running.as_ref().is_some_and(|running| {
+            let shared = running.shared.borrow();
+            shared
+                .viewports
+                .values()
+                .any(|viewport| viewport.window.is_some())
+        })
     }
 
     fn save(&mut self) {
@@ -708,7 +723,7 @@ impl WgpuWinitRunning<'_> {
 
         profiling::finish_frame!();
 
-        if window_id == WINDOWLESS_ROOT {
+        if is_windowless_id(window_id) {
             return Ok(self.run_windowless_root());
         }
 
@@ -727,7 +742,10 @@ impl WgpuWinitRunning<'_> {
             let mut shared_lock = shared.borrow_mut();
 
             let SharedState {
-                viewports, painter, ..
+                viewports,
+                painter,
+                viewport_from_window,
+                ..
             } = &mut *shared_lock;
 
             if viewport_id != ViewportId::ROOT {
@@ -738,10 +756,12 @@ impl WgpuWinitRunning<'_> {
                 if viewport.viewport_ui_cb.is_none() {
                     // This will only happen if this is an immediate viewport.
                     // That means that the viewport cannot be rendered by itself and needs his parent to be rendered.
-                    if let Some(viewport) = viewports.get(&viewport.ids.parent)
-                        && let Some(window) = viewport.window.as_ref()
-                    {
+                    let parent = viewport.ids.parent;
+                    if let Some(window) = viewports.get(&parent).and_then(|p| p.window.as_ref()) {
                         return Ok(EventResult::RepaintNext(window.id()));
+                    }
+                    if is_windowless(viewport_from_window, parent) {
+                        return Ok(EventResult::RepaintNext(WINDOWLESS_ROOT));
                     }
                     return Ok(EventResult::Wait);
                 }
@@ -1062,9 +1082,17 @@ impl WgpuWinitRunning<'_> {
         let FullOutput {
             textures_delta,
             viewport_output,
+            platform_output,
             ..
         } = integration.update(app.as_mut(), None, raw_input);
         pending_deltas.append(textures_delta);
+        if !platform_output.commands.is_empty() {
+            // Copying and opening links go through a window's state.
+            log::warn!(
+                "Dropped from a root viewport with no window: {:?}",
+                platform_output.commands
+            );
+        }
 
         let mut shared = shared.borrow_mut();
         let SharedState {

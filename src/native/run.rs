@@ -177,6 +177,9 @@ impl<T: WinitApp> WinitAppWrapper<T> {
                 event_result
             }
             EventResult::CloseRequested => {
+                // With a window left, its `Destroyed` ends the loop. With none (the root has
+                // none and the last child is gone already), nothing else will.
+                exit = !self.winit_app.has_window();
                 // The windows need to be dropped whilst the event loop is running to allow for proper cleanup.
                 self.winit_app.save_and_destroy();
                 event_result
@@ -423,7 +426,10 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
             log::trace!("Woke up to check next_repaint_time");
         }
 
-        self.check_redraw_requests(event_loop);
+        // A pass can run from here, and it may open an immediate viewport's window.
+        event_loop_context::with_event_loop_context(event_loop, || {
+            self.check_redraw_requests(event_loop);
+        });
     }
 
     fn window_event(

@@ -143,6 +143,12 @@ pub trait WinitApp {
         false
     }
 
+    /// Whether any viewport has a window. Only a window that is going still sends an event, so
+    /// closing the app with none left must end the loop itself.
+    fn has_window(&self) -> bool {
+        true
+    }
+
     fn save(&mut self);
 
     fn save_and_destroy(&mut self);

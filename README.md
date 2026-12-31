@@ -95,7 +95,9 @@ Now the window is made only to set up the renderer and the app, and dropped righ
 (`drop_root_window` in `src/native/wgpu_integration.rs`). The root's passes run from the event
 loop when a repaint is asked for, with a dummy window id. Of the `ViewportCommand`s for the root
 only `Close` and `CancelClose` still mean something: it cannot be shown later, and
-`Frame::winit_window` is `None`. wgpu only; glow is unchanged. Other platforms are unchanged.
+`Frame::winit_window` is `None`. Copying and opening links from the root's own passes is dropped
+with a warning; from any window it works as before. wgpu only; glow is unchanged. Other platforms
+are unchanged.
 
 ## Base
 
