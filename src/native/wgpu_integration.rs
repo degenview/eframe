@@ -143,6 +143,55 @@ impl Drop for Viewport {
 
 // ----------------------------------------------------------------------------
 
+/// Stands for the root viewport in the event loop once it has no window ([`drop_root_window`]).
+///
+/// A real id will not do: on Wayland it is the surface's address, which the next window may get.
+/// Every real one is a non-null address, so the dummy (0) cannot collide.
+const WINDOWLESS_ROOT: WindowId = WindowId::dummy();
+
+/// Takes away the window of a root viewport the app built hidden, on Wayland.
+///
+/// Wayland cannot hide a toplevel, and a compositor lists it from the moment it exists, with or
+/// without a buffer: an empty entry in the overview and the task bar, which Alt+Tab picks ahead
+/// of the app's minimized windows. The window is still needed to set up the renderer and the app,
+/// so it goes right after. The root's passes then run from the event loop under
+/// [`WINDOWLESS_ROOT`] ([`WgpuWinitRunning::run_windowless_root`]).
+fn drop_root_window(integration: &mut EpiIntegration, shared: &mut SharedState) {
+    integration.frame.window = None;
+    integration.frame.raw_window_handle = Err(raw_window_handle::HandleError::Unavailable);
+
+    let SharedState {
+        viewports,
+        painter,
+        viewport_from_window,
+        focused_viewport,
+        ..
+    } = shared;
+    // The surface holds the window too. It is the only one yet.
+    painter.gc_viewports(&ViewportIdSet::default());
+    if let Some(root) = viewports.get_mut(&ViewportId::ROOT) {
+        root.egui_winit = None;
+        root.window = None;
+    }
+    viewport_from_window.clear();
+    viewport_from_window.insert(WINDOWLESS_ROOT, ViewportId::ROOT);
+    *focused_viewport = None;
+}
+
+fn is_windowless(viewport_from_window: &HashMap<WindowId, ViewportId>, id: ViewportId) -> bool {
+    viewport_from_window.get(&WINDOWLESS_ROOT) == Some(&id)
+}
+
+/// What is left of [`egui::ViewportCommand`]s without a window: closing, which is how the app
+/// quits. `CancelClose` is read from the pass output, and the rest is about a window.
+fn apply_windowless_commands(info: &mut ViewportInfo, commands: Vec<egui::ViewportCommand>) {
+    for command in commands {
+        if command == egui::ViewportCommand::Close {
+            info.events.push(egui::ViewportEvent::Close);
+        }
+    }
+}
+
 impl<'app> WgpuWinitApp<'app> {
     pub fn new(
         event_loop: &EventLoop<UserEvent>,
@@ -359,6 +408,7 @@ impl<'app> WgpuWinitApp<'app> {
             profiling::scope!("user_app_creator");
             app_creator(&cc).map_err(crate::Error::AppCreation)?
         };
+        drop(cc);
 
         let mut viewport_from_window = HashMap::default();
         viewport_from_window.insert(window.id(), ViewportId::ROOT);
@@ -376,7 +426,7 @@ impl<'app> WgpuWinitApp<'app> {
                 hidden: self.native_options.viewport.visible == Some(false),
                 reveal_after_paint: self.native_options.viewport.visible != Some(false),
                 viewport_ui_cb: None,
-                window: Some(window),
+                window: Some(Arc::clone(&window)),
                 egui_winit: Some(egui_winit),
                 pending_delta: Default::default(),
             },
@@ -406,12 +456,22 @@ impl<'app> WgpuWinitApp<'app> {
             });
         }
 
-        Ok(self.running.insert(WgpuWinitRunning {
+        let mut running = WgpuWinitRunning {
             integration,
             app,
             shared,
             pending_deltas: Default::default(),
-        }))
+        };
+        let wayland = matches!(
+            window.window_handle().map(|handle| handle.as_raw()),
+            Ok(raw_window_handle::RawWindowHandle::Wayland(_))
+        );
+        drop(window);
+        if wayland && self.native_options.viewport.visible == Some(false) {
+            drop_root_window(&mut running.integration, &mut running.shared.borrow_mut());
+        }
+
+        Ok(self.running.insert(running))
     }
 }
 
@@ -432,17 +492,19 @@ impl WinitApp for WgpuWinitApp<'_> {
     }
 
     fn window_id_from_viewport_id(&self, id: ViewportId) -> Option<WindowId> {
-        Some(
-            self.running
-                .as_ref()?
-                .shared
-                .borrow()
-                .viewports
-                .get(&id)?
-                .window
-                .as_ref()?
-                .id(),
-        )
+        let shared = self.running.as_ref()?.shared.borrow();
+        if is_windowless(&shared.viewport_from_window, id) {
+            return Some(WINDOWLESS_ROOT);
+        }
+        Some(shared.viewports.get(&id)?.window.as_ref()?.id())
+    }
+
+    fn is_windowless(&self, window_id: WindowId) -> bool {
+        window_id == WINDOWLESS_ROOT
+            && self.running.as_ref().is_some_and(|running| {
+                let shared = running.shared.borrow();
+                is_windowless(&shared.viewport_from_window, ViewportId::ROOT)
+            })
     }
 
     fn save(&mut self) {
@@ -505,8 +567,10 @@ impl WinitApp for WgpuWinitApp<'_> {
             self.init_run_state(egui_ctx, event_loop, storage, window, builder)?
         };
 
-        let viewport = &running.shared.borrow().viewports[&ViewportId::ROOT];
-        if let Some(window) = &viewport.window {
+        let shared = running.shared.borrow();
+        if is_windowless(&shared.viewport_from_window, ViewportId::ROOT) {
+            Ok(EventResult::RepaintNow(WINDOWLESS_ROOT))
+        } else if let Some(window) = &shared.viewports[&ViewportId::ROOT].window {
             Ok(EventResult::RepaintNow(window.id()))
         } else {
             Ok(EventResult::Wait)
@@ -643,6 +707,10 @@ impl WgpuWinitRunning<'_> {
         };
 
         profiling::finish_frame!();
+
+        if window_id == WINDOWLESS_ROOT {
+            return Ok(self.run_windowless_root());
+        }
 
         let Self {
             app,
@@ -959,6 +1027,84 @@ impl WgpuWinitRunning<'_> {
         }
     }
 
+    /// The root's pass when it has no window: the app's logic and ui, which create, change and
+    /// close the other viewports. Nothing is painted.
+    fn run_windowless_root(&mut self) -> EventResult {
+        profiling::function_scope!();
+        let Self {
+            app,
+            integration,
+            shared,
+            pending_deltas,
+        } = self;
+
+        let raw_input = {
+            let shared = shared.borrow();
+            egui::RawInput {
+                viewport_id: ViewportId::ROOT,
+                viewports: shared
+                    .viewports
+                    .iter()
+                    .map(|(id, viewport)| (*id, viewport.info.clone()))
+                    .collect(),
+                // What a hidden root's window measures, so the pass sees what it did with one.
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1.0, 1.0),
+                )),
+                max_texture_side: shared.painter.max_texture_side(),
+                ..Default::default()
+            }
+        };
+
+        integration.pre_update();
+        // Hold no locks here: the app may show immediate viewports.
+        let FullOutput {
+            textures_delta,
+            viewport_output,
+            ..
+        } = integration.update(app.as_mut(), None, raw_input);
+        pending_deltas.append(textures_delta);
+
+        let mut shared = shared.borrow_mut();
+        let SharedState {
+            viewports,
+            painter,
+            viewport_from_window,
+            ..
+        } = &mut *shared;
+
+        remove_viewports_not_in(viewports, painter, viewport_from_window, &viewport_output);
+        if let Some(surface_config) = integration.frame.wgpu_surface_config {
+            painter.set_surface_config(surface_config);
+        }
+        if let Some(root) = viewports.get_mut(&ViewportId::ROOT) {
+            root.info.events.clear(); // they have been processed
+        }
+
+        handle_viewport_output(
+            &integration.egui_ctx,
+            &viewport_output,
+            viewports,
+            painter,
+            viewport_from_window,
+        );
+
+        // Prune dead viewports:
+        let active: ViewportIdSet = viewport_output.keys().copied().collect();
+        viewports.retain(|id, _| active.contains(id));
+        viewport_from_window.retain(|_, id| active.contains(id));
+        painter.gc_viewports(&active);
+
+        integration.maybe_autosave(app.as_mut(), None);
+
+        if integration.should_close() {
+            EventResult::CloseRequested
+        } else {
+            EventResult::Wait
+        }
+    }
+
     fn on_window_event(
         &mut self,
         window_id: WindowId,
@@ -1169,8 +1315,8 @@ impl Viewport {
         painter: &mut egui_wgpu::winit::Painter,
         clipboard_shortcuts: bool,
     ) {
-        if self.window.is_some() {
-            return; // we already have one
+        if self.window.is_some() || is_windowless(windows_id, self.ids.this) {
+            return; // we already have one, or are to have none
         }
 
         profiling::function_scope!();
@@ -1435,6 +1581,10 @@ fn handle_viewport_output(
         let old_inner_size = viewport.window.as_ref().map(|window| window.inner_size());
 
         viewport.process_commands(egui_ctx, commands);
+        if is_windowless(viewport_from_window, viewport_id) {
+            let commands = core::mem::take(&mut viewport.deferred_commands);
+            apply_windowless_commands(&mut viewport.info, commands);
+        }
 
         // For Wayland : https://github.com/emilk/egui/issues/4196
         if cfg!(target_os = "linux")
@@ -1525,5 +1675,23 @@ fn initialize_or_update_viewport<'a>(
 
             entry.into_mut()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_windowless_root_still_hears_that_the_app_is_quitting() {
+        let mut info = ViewportInfo::default();
+        apply_windowless_commands(
+            &mut info,
+            vec![
+                egui::ViewportCommand::Visible(true),
+                egui::ViewportCommand::Close,
+            ],
+        );
+        assert_eq!(info.events, vec![egui::ViewportEvent::Close]);
     }
 }

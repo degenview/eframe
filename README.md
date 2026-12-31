@@ -1,7 +1,7 @@
 # degenview-eframe
 
 > **This is a fork.** It is [`eframe`](https://github.com/emilk/egui/tree/main/crates/eframe) 0.37.0
-> from the [egui](https://github.com/emilk/egui) project (Emil Ernerfeldt and contributors) with four
+> from the [egui](https://github.com/emilk/egui) project (Emil Ernerfeldt and contributors) with five
 > small fixes, published for [DegenView](https://github.com/degenview/degenview). It is not
 > affiliated with or endorsed by the egui project. If you do not need the fixes, use
 > [`eframe`](https://crates.io/crates/eframe).
@@ -81,6 +81,21 @@ heuristics look at ([degenview/degenview#1186](https://github.com/degenview/dege
 On Windows `egui::Event::MouseMoved` is therefore never sent and `PointerState::motion` is `None`;
 `Response::drag_motion` falls back to the pointer's movement. An app that needs unaccelerated mouse
 motion should use upstream. Other platforms are unchanged.
+
+### 5. On Wayland, a root viewport the app built hidden has no window
+
+Fixes 1 and 3 keep a hidden root from being painted, but it still had a window. A Wayland
+compositor lists a toplevel from the moment it exists, so the root showed as an empty entry in the
+GNOME overview and the KDE task bar
+([degenview/degenview#1274](https://github.com/degenview/degenview/issues/1274)). On GNOME,
+Alt+Tab also picked it ahead of the app's minimized windows, so a hidden DegenView did not come
+back.
+
+Now the window is made only to set up the renderer and the app, and dropped right after
+(`drop_root_window` in `src/native/wgpu_integration.rs`). The root's passes run from the event
+loop when a repaint is asked for, with a dummy window id. Of the `ViewportCommand`s for the root
+only `Close` and `CancelClose` still mean something: it cannot be shown later, and
+`Frame::winit_window` is `None`. wgpu only; glow is unchanged. Other platforms are unchanged.
 
 ## Base
 

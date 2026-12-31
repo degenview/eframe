@@ -215,6 +215,7 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         let now = Instant::now();
 
         let mut invisible_window_ids = Vec::new();
+        let mut windowless_ids = Vec::new();
 
         self.windows_next_repaint_times
             .retain(|window_id, repaint_time| {
@@ -243,6 +244,8 @@ impl<T: WinitApp> WinitAppWrapper<T> {
                             .entry(*window_id)
                             .or_insert(now + MISSED_REDRAW_TIMEOUT);
                     }
+                } else if self.winit_app.is_windowless(*window_id) {
+                    windowless_ids.push(*window_id);
                 } else {
                     log::trace!("No window found for {window_id:?}");
                 }
@@ -256,6 +259,14 @@ impl<T: WinitApp> WinitAppWrapper<T> {
             let event_result =
                 self.winit_app
                     .run_ui_and_paint(event_loop, *window_id, PassMode::Full);
+            self.handle_event_result(event_loop, event_result);
+        }
+
+        // No throttle: these repaint when asked to, and asks arrive as user events.
+        for window_id in windowless_ids {
+            let event_result =
+                self.winit_app
+                    .run_ui_and_paint(event_loop, window_id, PassMode::Full);
             self.handle_event_result(event_loop, event_result);
         }
 

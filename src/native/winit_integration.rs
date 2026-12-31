@@ -137,6 +137,12 @@ pub trait WinitApp {
 
     fn window_id_from_viewport_id(&self, id: ViewportId) -> Option<WindowId>;
 
+    /// Whether this id stands for a viewport that has no window: no `RedrawRequested` will come
+    /// for it, so the event loop runs its pass itself.
+    fn is_windowless(&self, _window_id: WindowId) -> bool {
+        false
+    }
+
     fn save(&mut self);
 
     fn save_and_destroy(&mut self);
