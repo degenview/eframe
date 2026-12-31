@@ -1090,12 +1090,6 @@ impl WgpuWinitRunning<'_> {
             viewport_from_window,
         );
 
-        // Prune dead viewports:
-        let active: ViewportIdSet = viewport_output.keys().copied().collect();
-        viewports.retain(|id, _| active.contains(id));
-        viewport_from_window.retain(|_, id| active.contains(id));
-        painter.gc_viewports(&active);
-
         integration.maybe_autosave(app.as_mut(), None);
 
         if integration.should_close() {
