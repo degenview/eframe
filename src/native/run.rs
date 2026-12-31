@@ -177,6 +177,9 @@ impl<T: WinitApp> WinitAppWrapper<T> {
                 event_result
             }
             EventResult::CloseRequested => {
+                // With a window left, its `Destroyed` ends the loop. With none (the root has
+                // none and the last child is gone already), nothing else will.
+                exit = !self.winit_app.has_window();
                 // The windows need to be dropped whilst the event loop is running to allow for proper cleanup.
                 self.winit_app.save_and_destroy();
                 event_result
@@ -215,6 +218,7 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         let now = Instant::now();
 
         let mut invisible_window_ids = Vec::new();
+        let mut windowless_ids = Vec::new();
 
         self.windows_next_repaint_times
             .retain(|window_id, repaint_time| {
@@ -243,6 +247,8 @@ impl<T: WinitApp> WinitAppWrapper<T> {
                             .entry(*window_id)
                             .or_insert(now + MISSED_REDRAW_TIMEOUT);
                     }
+                } else if self.winit_app.is_windowless(*window_id) {
+                    windowless_ids.push(*window_id);
                 } else {
                     log::trace!("No window found for {window_id:?}");
                 }
@@ -256,6 +262,14 @@ impl<T: WinitApp> WinitAppWrapper<T> {
             let event_result =
                 self.winit_app
                     .run_ui_and_paint(event_loop, *window_id, PassMode::Full);
+            self.handle_event_result(event_loop, event_result);
+        }
+
+        // No throttle: these repaint when asked to, and asks arrive as user events.
+        for window_id in windowless_ids {
+            let event_result =
+                self.winit_app
+                    .run_ui_and_paint(event_loop, window_id, PassMode::Full);
             self.handle_event_result(event_loop, event_result);
         }
 
@@ -412,7 +426,10 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
             log::trace!("Woke up to check next_repaint_time");
         }
 
-        self.check_redraw_requests(event_loop);
+        // A pass can run from here, and it may open an immediate viewport's window.
+        event_loop_context::with_event_loop_context(event_loop, || {
+            self.check_redraw_requests(event_loop);
+        });
     }
 
     fn window_event(
